@@ -9,6 +9,7 @@ import subprocess
 from PIL import Image
 import numpy as np
 import re
+from textwrap import indent, dedent
 
 # =============================================================================
 #                             CONFIGURATION (edit me)
@@ -36,7 +37,6 @@ PCT_HIGH = 99.0
 
 # Per-camera display limits (optional). Any camera not listed, or with None values,
 # will use the global manual VMIN/VMAX (if both set), else the global auto mode.
-# Example values shown; tune to your data.
 DISPLAY_LIMITS = {
     # "Interferometry1": {"vmin": 200, "vmax": 2200},
     # "Interferometry2": {"vmin": 150, "vmax": 2000},
@@ -118,6 +118,12 @@ def _set_node(cam, node_name, value):
     except Exception:
         return False
 
+def _get_node(cam, node_name):
+    try:
+        return getattr(cam, node_name).GetValue()
+    except Exception:
+        return None
+
 def ensure_output_dirs(cam_cfgs, save_root, prompt=True):
     """
     Create save_root and per-camera folders.
@@ -148,6 +154,86 @@ def ensure_output_dirs(cam_cfgs, save_root, prompt=True):
             os.makedirs(d, exist_ok=True)
             camera_dirs.append(d)
     return camera_dirs
+
+def _write_camera_settings_file(save_dir, name, serial, user_settings, cam):
+    """
+    Writes 'camera_settings.txt' into the camera's folder with:
+      - timestamp
+      - device info (model, serial, transport)
+      - user-requested settings
+      - actual applied values read back from the camera
+      - viewer display limits used for this camera
+    """
+    path = os.path.join(save_dir, "camera_settings.txt")
+    try:
+        model = cam.GetDeviceInfo().GetModelName()
+    except Exception:
+        model = "Unknown"
+
+    # actual values (best-effort)
+    actual = {
+        "AcquisitionMode": _get_node(cam, "AcquisitionMode"),
+        "TriggerSelector": _get_node(cam, "TriggerSelector"),
+        "TriggerMode": _get_node(cam, "TriggerMode"),
+        "TriggerSource": _get_node(cam, "TriggerSource"),
+        "PixelFormat": _get_node(cam, "PixelFormat"),
+        "Width": _get_node(cam, "Width"),
+        "Height": _get_node(cam, "Height"),
+        "OffsetX": _get_node(cam, "OffsetX"),
+        "OffsetY": _get_node(cam, "OffsetY"),
+        "Gain": _get_node(cam, "Gain"),
+        "ExposureTime": _get_node(cam, "ExposureTime"),
+        "GevSCPSPacketSize": _get_node(cam, "GevSCPSPacketSize"),
+        "GevSCPD": _get_node(cam, "GevSCPD"),
+    }
+
+    cam_limits = DISPLAY_LIMITS.get(name, {})
+    vmin_local = cam_limits.get("vmin")
+    vmax_local = cam_limits.get("vmax")
+    if vmin_local is None or vmax_local is None:
+        # fall back to global if both set, else note the auto mode
+        viewer_limits = {"mode": DISPLAY_AUTO_MODE}
+        if VMIN is not None and VMAX is not None:
+            viewer_limits = {"vmin": VMIN, "vmax": VMAX}
+        else:
+            if DISPLAY_AUTO_MODE == "dtype":
+                viewer_limits["assume_bits"] = ASSUME_BITS
+            elif DISPLAY_AUTO_MODE == "pct":
+                viewer_limits["pmin"] = PCT_LOW
+                viewer_limits["pmax"] = PCT_HIGH
+    else:
+        viewer_limits = {"vmin": vmin_local, "vmax": vmax_local}
+
+    lines = []
+    lines.append(f"Camera settings dump for '{name}'")
+    lines.append(f"Timestamp: {datetime.datetime.now().isoformat(timespec='milliseconds')}")
+    lines.append("")
+    lines.append("Device:")
+    lines.append(f"  Model:  {model}")
+    lines.append(f"  Serial: {serial}")
+    lines.append("")
+    lines.append("User requested settings:")
+    for k, v in user_settings.items():
+        lines.append(f"  {k}: {v}")
+    lines.append("")
+    lines.append("Applied (read back):")
+    for k, v in actual.items():
+        lines.append(f"  {k}: {v}")
+    lines.append("")
+    lines.append("Viewer display limits for this camera:")
+    if "vmin" in viewer_limits and "vmax" in viewer_limits:
+        lines.append(f"  vmin: {viewer_limits['vmin']}")
+        lines.append(f"  vmax: {viewer_limits['vmax']}")
+    else:
+        lines.append(f"  mode: {viewer_limits.get('mode', 'minmax')}")
+        if viewer_limits.get("mode") == "dtype":
+            lines.append(f"  assume_bits: {viewer_limits.get('assume_bits')}")
+        if viewer_limits.get("mode") == "pct":
+            lines.append(f"  pmin: {viewer_limits.get('pmin')}")
+            lines.append(f"  pmax: {viewer_limits.get('pmax')}")
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
 
 # =============================================================================
 #                           ACQUISITION (DAQ)
@@ -258,6 +344,9 @@ def build_cameras(enabled_configs, save_root):
             expected_shape = (exp_h, exp_w)
         except Exception:
             expected_shape = None
+
+        # Write camera_settings.txt into the folder (requested)
+        _write_camera_settings_file(save_dir, name, serial, settings, cam)
 
         cams.append((name, cam, save_dir, converter, out_bits, waitobj, expected_shape))
     return cams
@@ -515,7 +604,6 @@ def _viewer_loop(folders, refresh, idle_timeout, auto_mode, vmin_g, vmax_g, pmin
         fig.clf()
 
         images8, titles, counts, uniq_folders, latest_paths = [], [], [], [], []
-        cams_for_panel = []  # camera names per panel
         seen = set()
         for folder in folders:
             real = os.path.abspath(folder)
@@ -524,7 +612,6 @@ def _viewer_loop(folders, refresh, idle_timeout, auto_mode, vmin_g, vmax_g, pmin
                 continue
             seen.add(real)
             uniq_folders.append(real)
-            cams_for_panel.append(cam_name)
 
             path = _latest_image_path(real)
             total = _count_images(real)
@@ -567,14 +654,14 @@ def _viewer_loop(folders, refresh, idle_timeout, auto_mode, vmin_g, vmax_g, pmin
                         n_str = ""
 
                     images8.append(disp)
-                    titles.append((cam_name, ts_str, n_str, fail))
+                    titles.append((cam_name, ts_str, n_str, fail, total))
                 except Exception as e:
                     print(f"Error loading image from {real}: {e}")
                     images8.append(None)
-                    titles.append((cam_name, "<error>", "", False))
+                    titles.append((cam_name, "<error>", "", False, total))
             else:
                 images8.append(None)
-                titles.append((cam_name, "<no image>", "", False))
+                titles.append((cam_name, "<no image>", "", False, total))
 
         # Change detection for inactivity
         changed = False
@@ -604,8 +691,7 @@ def _viewer_loop(folders, refresh, idle_timeout, auto_mode, vmin_g, vmax_g, pmin
             for i in range(n):
                 ax = fig.add_subplot(spec[i])
                 img = images8[i]
-                cam_name, ts_str, n_str, fail = titles[i]
-                total = counts[i]
+                cam_name, ts_str, n_str, fail, total = titles[i]
 
                 if img is not None:
                     ax.imshow(img, cmap="gray", vmin=0, vmax=255)
@@ -629,11 +715,10 @@ def _viewer_loop(folders, refresh, idle_timeout, auto_mode, vmin_g, vmax_g, pmin
 
                 # Top-right: total count; plus red FAIL tag if flagged
                 right_txt = f"total: {total}"
+                face = "black"
                 if fail:
                     right_txt = "FAIL\n" + right_txt
                     face = "red"
-                else:
-                    face = "black"
                 ax.text(
                     0.99, 0.99, right_txt,
                     transform=ax.transAxes, ha="right", va="top", color="w", fontsize=9,
