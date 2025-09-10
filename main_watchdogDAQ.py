@@ -9,21 +9,20 @@ import subprocess
 from PIL import Image
 import numpy as np
 import re
-from textwrap import indent, dedent
 
 # =============================================================================
 #                             CONFIGURATION (edit me)
 # =============================================================================
-SAVE_ROOT = r"C:\Users\ladmin\Documents\kPAC_watchdogDAQ_test"
+SAVE_ROOT = r"Z:\kPAC Measurements\2025_09_10_trigtest"
 
 # Acquisition
-NUM_IMAGES_DEFAULT = 15        # default per camera if not overridden by ShotsToTake
+NUM_IMAGES_DEFAULT = 10        # default per camera if not overridden by ShotsToTake
 USE_TRIGGER = True            # True -> hardware trigger, False -> freerun
-PROMPT_ON_OVERWRITE = True    # if output exists: ask before deleting (No -> abort)
+PROMPT_ON_OVERWRITE = True    # if output exists: ask before deleting (No -> abort). If False, then images are simply added to the existing folder without warning
 VERBOSE_ERRORS = True         # print grab/save errors
 
 # Watchdog / display
-REFRESH_INTERVAL = 1.0        # seconds between refreshes
+REFRESH_INTERVAL = 0.2        # seconds between refreshes
 INACTIVITY_TIMEOUT = 15.0     # stop viewer if no new images for N seconds (0 = never stop)
 
 # Global display scaling (used when a camera has no individual limits)
@@ -40,7 +39,7 @@ PCT_HIGH = 99.0
 DISPLAY_LIMITS = {
     # "Interferometry1": {"vmin": 200, "vmax": 2200},
     # "Interferometry2": {"vmin": 150, "vmax": 2000},
-    # "FluoresCam":      {"vmin": 100, "vmax": 3000},
+     "FluoresCam":      {"vmin": 0, "vmax": 2**12-1},
 }
 
 # Cameras (enable/disable by flipping 'Enabled')
@@ -51,7 +50,7 @@ CAMERA_CONFIGS = [
         "Settings": {
             "Enabled": True,
             "Gain": 0,
-            "ExposureTime": 1000,
+            "ExposureTime": 1000, #microseconds
             "PixelFormat": "Mono12",
             "Height": 1026,
             "Width": 1282,
@@ -65,7 +64,7 @@ CAMERA_CONFIGS = [
         "Settings": {
             "Enabled": True,
             "Gain": 0,
-            "ExposureTime": 1000,
+            "ExposureTime": 1000, #microseconds
             "PixelFormat": "Mono12",
             "Height": 1026,
             "Width": 1282,
@@ -76,9 +75,9 @@ CAMERA_CONFIGS = [
         "Name": "FluoresCam",
         "SerialNumber": "24552367",
         "Settings": {
-            "Enabled": True,
+            "Enabled": False,
             "Gain": 0,
-            "ExposureTime": 1000,
+            "ExposureTime": 1000, #microseconds
             "PixelFormat": "Mono12",
             "Height": 886,
             "Width": 1296,
@@ -93,7 +92,7 @@ CAMERA_CONFIGS = [
         "Settings": {
             "Enabled": False,
             "Gain": 0,
-            "ExposureTime": 1000,
+            "ExposureTime": 1000, #microseconds
             "PixelFormat": "Mono8",
             "Height": 1216,
             "Width": 1936,
